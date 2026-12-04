@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Literal, cast
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -257,3 +258,30 @@ async def test_cron_def_idempotent() -> None:
             pass
 
     storage.database.unlink()
+
+
+async def test_naive_datetime_scheduling(amock: AsyncMock) -> None:
+    tz = ZoneInfo("Europe/Moscow")
+    app = Jobify(tz=tz, cron_factory=create_crontab, storage=False)
+    f = app.task(amock)
+    naive_at = datetime(2030, 1, 1, 12, 0)  # noqa: DTZ001
+    naive_start = datetime(2030, 1, 2, 12, 0)  # noqa: DTZ001
+    naive_past = datetime(2020, 1, 1, 12, 0)  # noqa: DTZ001
+
+    async with app:
+        job_at = await f.schedule().at(naive_at)
+        job_delay = await f.schedule().delay(60, now=naive_at)
+        job_cron = await f.schedule().cron(
+            Cron("* * * * *", start_date=naive_start),
+            job_id="naive_cron",
+        )
+        job_cron_past = await f.schedule().cron(
+            Cron("* * * * *", start_date=naive_past),
+            job_id="naive_cron_past",
+        )
+        await job_cron_past.cancel()
+
+    assert job_at.exec_at == naive_at.replace(tzinfo=tz)
+    assert job_delay.exec_at == (naive_at + timedelta(seconds=60)).replace(tzinfo=tz)
+    assert job_cron.exec_at == naive_start.replace(tzinfo=tz)
+    assert job_cron_past.exec_at.tzinfo == tz
