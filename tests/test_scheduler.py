@@ -10,6 +10,7 @@ import pytest
 from jobify import Cron, Job, Jobify, JobRouter, RunMode
 from jobify._internal.message import CronArguments, Message
 from jobify._internal.router.base import Router
+from jobify.crontab import create_crontab
 from jobify.storage import SQLiteStorage
 from tests.conftest import create_app
 
