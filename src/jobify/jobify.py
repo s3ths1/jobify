@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import logging
 import signal
 import sys
@@ -56,7 +57,6 @@ from jobify._internal.typeadapter.dummy import DummyDumper, DummyLoader
 from jobify.crontab import create_crontab
 
 if TYPE_CHECKING:
-    import inspect
     from collections.abc import Callable, Generator, Iterator, Sequence
     from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
     from datetime import datetime
@@ -388,7 +388,10 @@ class Jobify(RootRouter):
                     raw_arg,
                     param_type,
                 )
-            bound = route.func_spec.signature.bind(**msg.arguments)
+            bound = self._bind_restored_arguments(
+                route.func_spec.signature,
+                msg.arguments,
+            )
         except (KeyError, TypeError, ValueError):
             logger.warning(
                 "Failed to restore job %s (%s).",
@@ -400,6 +403,36 @@ class Jobify(RootRouter):
         else:
             builder = route.create_builder(bound)
             return builder, msg, bound
+
+    @staticmethod
+    def _bind_restored_arguments(
+        sig: inspect.Signature,
+        arguments: dict[str, Any],
+    ) -> inspect.BoundArguments:
+        pos_args: list[Any] = []
+        kw_args: dict[str, Any] = {}
+        remaining = dict(arguments)
+        var_pos_present = any(
+            p.kind is inspect.Parameter.VAR_POSITIONAL and p.name in remaining
+            for p in sig.parameters.values()
+        )
+        for name, param in sig.parameters.items():
+            if name not in remaining:
+                continue
+            value = remaining.pop(name)
+            if param.kind is inspect.Parameter.POSITIONAL_ONLY or (
+                param.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+                and var_pos_present
+            ):
+                pos_args.append(value)
+            elif param.kind is inspect.Parameter.VAR_POSITIONAL:
+                pos_args.extend(value)
+            elif param.kind is inspect.Parameter.VAR_KEYWORD:
+                kw_args.update(value)
+            else:
+                kw_args[name] = value
+        kw_args.update(remaining)
+        return sig.bind(*pos_args, **kw_args)
 
     def _start_restored_job_in_memory(
         self,

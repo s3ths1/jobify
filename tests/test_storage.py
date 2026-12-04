@@ -2,7 +2,7 @@ import asyncio
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
@@ -519,6 +519,57 @@ async def test_restore_push(storage: SQLiteStorage) -> None:
         await app.wait_all()
 
     mock.assert_called_once_with("biba")
+
+
+async def test_restore_variadic_and_positional_only_jobs(
+    storage: SQLiteStorage,
+    now: datetime,
+) -> None:
+    results: list[tuple[Any, ...]] = []
+
+    async def pos_only(
+        first: int,
+        /,
+        second: str = "default",
+        *,
+        flag: bool = False,
+    ) -> None:
+        results.append((first, second, flag))
+
+    async def variadic(
+        head: int,
+        *args: str,
+        opt: str = "x",
+        **kwargs: int,
+    ) -> None:
+        results.append((head, args, opt, kwargs))
+
+    app1 = Jobify(storage=storage)
+    pos_only1 = app1.task(pos_only, name="pos_only_task")
+    variadic1 = app1.task(variadic, name="variadic_task")
+
+    async with app1:
+        await pos_only1.schedule(1, "val", flag=True).at(
+            now + timedelta(milliseconds=250)
+        )
+        await variadic1.schedule(2, "a", "b", extra=9).at(
+            now + timedelta(milliseconds=280)
+        )
+
+    assert results == []
+
+    app2 = Jobify(storage=storage)
+    app2.task(pos_only, name="pos_only_task")
+    app2.task(variadic, name="variadic_task")
+
+    async with app2:
+        await asyncio.wait_for(app2.wait_all(), timeout=2.0)
+
+    expected_results = [
+        (1, "val", True),
+        (2, ("a", "b"), "x", {"extra": 9}),
+    ]
+    assert results == expected_results
 
 
 async def test_sqlite_execute_with_raise() -> None:
