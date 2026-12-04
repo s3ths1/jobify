@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -526,3 +527,72 @@ async def test_sqlite_execute_with_raise() -> None:
     with pytest.raises(TypeError):
         await storage._execute(Mock(side_effect=TypeError))
     await storage.shutdown()
+
+
+async def test_shutdown_with_running_and_finishing_persisted_jobs() -> None:
+    app = Jobify(storage=SQLiteStorage(":memory:"))
+    started = asyncio.Event()
+
+    @app.task
+    async def slow_job() -> None:
+        started.set()
+        await asyncio.sleep(10)
+
+    @app.task
+    async def fast_job() -> None:
+        await asyncio.sleep(0)
+
+    async with app:
+        await slow_job.push()
+        await fast_job.push()
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    assert app.get_active_jobs() == []
+
+
+async def test_sqlite_worker_handles_cancelled_futures() -> None:
+    storage = SQLiteStorage(":memory:")
+    await storage.startup()
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def blocking_ok() -> str:
+        loop.call_soon_threadsafe(started.set)
+        release.wait()
+        return "ok"
+
+    def blocking_fail() -> None:
+        loop.call_soon_threadsafe(started.set)
+        release.wait()
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    skipped_cb = Mock()
+    try:
+        t1 = asyncio.create_task(storage._execute(blocking_ok))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        t2 = asyncio.create_task(storage._execute(skipped_cb))
+        await asyncio.sleep(0)
+        assert not storage._queue.empty()
+        t1.cancel()
+        t2.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(t1, t2, return_exceptions=True)
+
+        assert await storage.get_schedules() == []
+        skipped_cb.assert_not_called()
+
+        started.clear()
+        release.clear()
+        t3 = asyncio.create_task(storage._execute(blocking_fail))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        t3.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(t3, return_exceptions=True)
+
+        assert await storage.get_schedules() == []
+    finally:
+        await storage.shutdown()

@@ -462,13 +462,13 @@ class Jobify(RootRouter):
         method.
         3. Propagates the shutdown event to all internal routers/components
         via ``_propagate_shutdown()``.
-        4. Closes the application storage backend
-        (``configs.storage.shutdown()``).
-        5. Cancels every pending job tracked by the task tracker
+        4. Cancels every pending job tracked by the task tracker
         (``task._task_tracker.pending_jobs``).
-        6. Cancels all pending tasks (``task._task_tracker.pending_tasks``),
+        5. Cancels all pending tasks (``task._task_tracker.pending_tasks``),
         waits for them to finish, and swallows any exceptions to avoid
         interrupting the shutdown process.
+        6. Closes the application storage backend
+        (``configs.storage.shutdown()``).
         7. Closes all configured worker pools
         (``configs.worker_pools.close()``).
         8. Re-raises any signals that were captured during the application
@@ -487,16 +487,18 @@ class Jobify(RootRouter):
             await plug.shutdown()
 
         await self._propagate_shutdown()
-        await self.configs.storage.shutdown()
 
+        tasks = tuple(self.task._task_tracker.pending_tasks.values())
         if jobs := tuple(self.task._task_tracker.pending_jobs.values()):
             for job in jobs:
                 job._cancel()
 
-        if tasks := self.task._task_tracker.pending_tasks.values():  # pragma: no cover
-            for task in tuple(tasks):
+        if tasks:
+            for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+        await self.configs.storage.shutdown()
 
         self.configs.worker_pools.close()
         self._raise_captured_signals()
