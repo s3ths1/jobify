@@ -9,7 +9,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from enum import Enum
+from enum import Enum, EnumType
 from fractions import Fraction
 from ipaddress import (
     IPv4Address,
@@ -249,14 +249,15 @@ class ExtendedJSONSerializer(Serializer):
 
     def register_hints(self, types: Iterable[Any]) -> None:
         for tp in types:
-            if not is_structured_type(tp):
-                continue
             if getattr(tp, "__name__", None) == "JobContext":
                 continue
             if args := get_args(tp):
                 self.register_hints(args)
                 continue
+            if not (is_structured_type(tp) or isinstance(tp, EnumType)):
+                continue
             if tp.__name__ in self.registry:
                 continue
             self.registry[tp.__name__] = tp
-            self.register_hints(get_type_hints(tp).values())
+            if is_structured_type(tp):
+                self.register_hints(get_type_hints(tp).values())

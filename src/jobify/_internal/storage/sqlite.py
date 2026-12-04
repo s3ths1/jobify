@@ -211,14 +211,19 @@ class SQLiteStorage(Storage):
                 break
 
             callback, future = item
+            if future.done():
+                self._queue.task_done()
+                continue
             try:
                 result = await self._loop.run_in_executor(
                     self.threadpool,
                     callback,
                 )
             except Exception as exc:  # noqa: BLE001
-                future.set_exception(exc)
+                if not future.done():
+                    future.set_exception(exc)
             else:
-                future.set_result(result)
+                if not future.done():
+                    future.set_result(result)
             finally:
                 self._queue.task_done()
