@@ -348,3 +348,31 @@ def test_registry_types_coverage() -> None:
     initial_len = len(serializer.registry)
     serializer.register_hints([SimpleType])
     assert len(serializer.registry) == initial_len
+
+
+def test_registry_hints_containers_unions_enums() -> None:
+    serializer = ExtendedJSONSerializer()
+    serializer.register_hints(
+        [
+            list[PointDC],
+            ComplexDC | None,
+            dict[str, IntEnumTest],
+            tuple[SimpleData, ...],
+            EnumTest,
+        ]
+    )
+
+    assert serializer.registry["PointDC"] is PointDC
+    assert serializer.registry["ComplexDC"] is ComplexDC
+    assert serializer.registry["IntEnumTest"] is IntEnumTest
+    assert serializer.registry["SimpleData"] is SimpleData
+    assert serializer.registry["EnumTest"] is EnumTest
+
+    payload: SupportedTypes = {
+        "enum": EnumTest.VALUE1,
+        "points": [PointDC(x=1, y=2)],
+        "opt": None,
+        "map": {"low": IntEnumTest.LOW},
+        "items": (SimpleData(id=1, name="a", value=b"v"),),
+    }
+    assert serializer.loadb(serializer.dumpb(payload)) == payload
