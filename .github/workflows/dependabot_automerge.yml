@@ -1,3 +1,4 @@
+# Available for public repositories or with a paid GitHub plan
 name: Dependabot auto-merge
 on: pull_request
 
@@ -11,9 +12,16 @@ jobs:
       pull-requests: write
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.repository == 's3ths1/jobify'
+      !github.event.repository.fork
     steps:
+      - name: Fetch Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Enable auto-merge
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
