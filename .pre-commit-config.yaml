@@ -53,7 +53,7 @@ repos:
       - id: detect-secrets
 
   - repo: https://github.com/semgrep/pre-commit
-    rev: v1.182.1
+    rev: v1.189.0
     hooks:
       - id: semgrep
         args: ["scan", "--config", "auto", "--error", "src"]
