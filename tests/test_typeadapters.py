@@ -1,4 +1,3 @@
-import sys
 from datetime import UTC, datetime
 from typing import NamedTuple
 from unittest.mock import Mock, call
@@ -22,16 +21,7 @@ TYPE_ADAPTERS = (
 )
 # adaptix breaks down on load at 3.15, while dump works
 LOAD_ADAPTERS = (
-    pytest.param(
-        Retort(),
-        id="adaptix",
-        marks=pytest.mark.xfail(
-            sys.version_info >= (3, 15),
-            reason="adaptix load is broken on Python 3.15",
-            raises=AssertionError,
-            strict=True,
-        ),
-    ),
+    pytest.param(Retort(), id="adaptix"),
     pytest.param(PydanticConverter(), id="pydantic"),
 )
 
