@@ -73,8 +73,14 @@ class QueueMiddleware(BaseMiddleware):
 
             call_next, context, fut, _ = item
             try:
-                fut.set_result(await call_next(context))
+                if fut.done():
+                    continue
+                result = await call_next(context)
             except Exception as exc:  # noqa: BLE001
-                fut.set_exception(exc)
+                if not fut.done():
+                    fut.set_exception(exc)
+            else:
+                if not fut.done():
+                    fut.set_result(result)
             finally:
                 self.queue.task_done()

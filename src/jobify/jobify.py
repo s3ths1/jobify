@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import logging
 import signal
 import sys
@@ -56,7 +57,6 @@ from jobify._internal.typeadapter.dummy import DummyDumper, DummyLoader
 from jobify.crontab import create_crontab
 
 if TYPE_CHECKING:
-    import inspect
     from collections.abc import Callable, Generator, Iterator, Sequence
     from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
     from datetime import datetime
@@ -388,7 +388,10 @@ class Jobify(RootRouter):
                     raw_arg,
                     param_type,
                 )
-            bound = route.func_spec.signature.bind(**msg.arguments)
+            bound = self._bind_restored_arguments(
+                route.func_spec.signature,
+                msg.arguments,
+            )
         except (KeyError, TypeError, ValueError):
             logger.warning(
                 "Failed to restore job %s (%s).",
@@ -400,6 +403,36 @@ class Jobify(RootRouter):
         else:
             builder = route.create_builder(bound)
             return builder, msg, bound
+
+    @staticmethod
+    def _bind_restored_arguments(
+        sig: inspect.Signature,
+        arguments: dict[str, Any],
+    ) -> inspect.BoundArguments:
+        pos_args: list[Any] = []
+        kw_args: dict[str, Any] = {}
+        remaining = dict(arguments)
+        var_pos_present = any(
+            p.kind is inspect.Parameter.VAR_POSITIONAL and p.name in remaining
+            for p in sig.parameters.values()
+        )
+        for name, param in sig.parameters.items():
+            if name not in remaining:
+                continue
+            value = remaining.pop(name)
+            if param.kind is inspect.Parameter.POSITIONAL_ONLY or (
+                param.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+                and var_pos_present
+            ):
+                pos_args.append(value)
+            elif param.kind is inspect.Parameter.VAR_POSITIONAL:
+                pos_args.extend(value)
+            elif param.kind is inspect.Parameter.VAR_KEYWORD:
+                kw_args.update(value)
+            else:
+                kw_args[name] = value
+        kw_args.update(remaining)
+        return sig.bind(*pos_args, **kw_args)
 
     def _start_restored_job_in_memory(
         self,
@@ -462,13 +495,13 @@ class Jobify(RootRouter):
         method.
         3. Propagates the shutdown event to all internal routers/components
         via ``_propagate_shutdown()``.
-        4. Closes the application storage backend
-        (``configs.storage.shutdown()``).
-        5. Cancels every pending job tracked by the task tracker
+        4. Cancels every pending job tracked by the task tracker
         (``task._task_tracker.pending_jobs``).
-        6. Cancels all pending tasks (``task._task_tracker.pending_tasks``),
+        5. Cancels all pending tasks (``task._task_tracker.pending_tasks``),
         waits for them to finish, and swallows any exceptions to avoid
         interrupting the shutdown process.
+        6. Closes the application storage backend
+        (``configs.storage.shutdown()``).
         7. Closes all configured worker pools
         (``configs.worker_pools.close()``).
         8. Re-raises any signals that were captured during the application
@@ -487,16 +520,18 @@ class Jobify(RootRouter):
             await plug.shutdown()
 
         await self._propagate_shutdown()
-        await self.configs.storage.shutdown()
 
+        tasks = tuple(self.task._task_tracker.pending_tasks.values())
         if jobs := tuple(self.task._task_tracker.pending_jobs.values()):
             for job in jobs:
                 job._cancel()
 
-        if tasks := self.task._task_tracker.pending_tasks.values():  # pragma: no cover
-            for task in tuple(tasks):
+        if tasks:
+            for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+        await self.configs.storage.shutdown()
 
         self.configs.worker_pools.close()
         self._raise_captured_signals()

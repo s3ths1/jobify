@@ -122,6 +122,11 @@ class ScheduleBuilder(Generic[ReturnT]):
         """
         return datetime.now(tz=self._configs.tz)
 
+    def _ensure_tz(self, dt: datetime) -> datetime:
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=self._configs.tz)
+        return dt
+
     async def cron(
         self,
         cron: str | Cron,
@@ -223,7 +228,7 @@ class ScheduleBuilder(Generic[ReturnT]):
             The scheduled Job instance.
 
         """
-        now = now or self.now()
+        now = self._ensure_tz(now or self.now())
         at = now + timedelta(seconds=seconds)
         return await self.at(at=at, job_id=job_id, replace=replace)
 
@@ -247,6 +252,7 @@ class ScheduleBuilder(Generic[ReturnT]):
             The scheduled Job instance.
 
         """
+        at = self._ensure_tz(at)
         job_id, exists_job = self._ensure_job_id(job_id, replace=replace)
         if exists_job is not None:
             if not force and exists_job.exec_at == at:
@@ -466,7 +472,7 @@ class ScheduleBuilder(Generic[ReturnT]):
             old_cron.start_date != new_cron.start_date
         )
         if start_date_changed and new_cron.start_date is not None:
-            target_at = new_cron.start_date
+            target_at = self._ensure_tz(new_cron.start_date)
             offset = target_at
         else:
             target_at = parser.next_run(now=offset)

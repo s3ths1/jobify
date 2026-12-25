@@ -1,7 +1,8 @@
 import asyncio
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
@@ -520,9 +521,129 @@ async def test_restore_push(storage: SQLiteStorage) -> None:
     mock.assert_called_once_with("biba")
 
 
+async def test_restore_variadic_and_positional_only_jobs(
+    storage: SQLiteStorage,
+    now: datetime,
+) -> None:
+    results: list[tuple[Any, ...]] = []
+
+    async def pos_only(
+        first: int,
+        /,
+        second: str = "default",
+        *,
+        flag: bool = False,
+    ) -> None:
+        results.append((first, second, flag))
+
+    async def variadic(
+        head: int,
+        *args: str,
+        opt: str = "x",
+        **kwargs: int,
+    ) -> None:
+        results.append((head, args, opt, kwargs))
+
+    app1 = Jobify(storage=storage)
+    pos_only1 = app1.task(pos_only, name="pos_only_task")
+    variadic1 = app1.task(variadic, name="variadic_task")
+
+    async with app1:
+        await pos_only1.schedule(1, "val", flag=True).at(
+            now + timedelta(milliseconds=250)
+        )
+        await variadic1.schedule(2, "a", "b", extra=9).at(
+            now + timedelta(milliseconds=280)
+        )
+
+    assert results == []
+
+    app2 = Jobify(storage=storage)
+    app2.task(pos_only, name="pos_only_task")
+    app2.task(variadic, name="variadic_task")
+
+    async with app2:
+        await asyncio.wait_for(app2.wait_all(), timeout=2.0)
+
+    expected_results = [
+        (1, "val", True),
+        (2, ("a", "b"), "x", {"extra": 9}),
+    ]
+    assert results == expected_results
+
+
 async def test_sqlite_execute_with_raise() -> None:
     storage = SQLiteStorage(":memory:")
     await storage.startup()
     with pytest.raises(TypeError):
         await storage._execute(Mock(side_effect=TypeError))
     await storage.shutdown()
+
+
+async def test_shutdown_with_running_and_finishing_persisted_jobs() -> None:
+    app = Jobify(storage=SQLiteStorage(":memory:"))
+    started = asyncio.Event()
+
+    @app.task
+    async def slow_job() -> None:
+        started.set()
+        await asyncio.sleep(10)
+
+    @app.task
+    async def fast_job() -> None:
+        await asyncio.sleep(0)
+
+    async with app:
+        await slow_job.push()
+        await fast_job.push()
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    assert app.get_active_jobs() == []
+
+
+async def test_sqlite_worker_handles_cancelled_futures() -> None:
+    storage = SQLiteStorage(":memory:")
+    await storage.startup()
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def blocking_ok() -> str:
+        loop.call_soon_threadsafe(started.set)
+        release.wait()
+        return "ok"
+
+    def blocking_fail() -> None:
+        loop.call_soon_threadsafe(started.set)
+        release.wait()
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    skipped_cb = Mock()
+    try:
+        t1 = asyncio.create_task(storage._execute(blocking_ok))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        t2 = asyncio.create_task(storage._execute(skipped_cb))
+        await asyncio.sleep(0)
+        assert not storage._queue.empty()
+        t1.cancel()
+        t2.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(t1, t2, return_exceptions=True)
+
+        assert await storage.get_schedules() == []
+        skipped_cb.assert_not_called()
+
+        started.clear()
+        release.clear()
+        t3 = asyncio.create_task(storage._execute(blocking_fail))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        t3.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(t3, return_exceptions=True)
+
+        assert await storage.get_schedules() == []
+    finally:
+        await storage.shutdown()

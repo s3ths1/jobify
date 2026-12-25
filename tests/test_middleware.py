@@ -253,3 +253,59 @@ async def test_smart_retry_no_jitter() -> None:
     # attempt 2
     delay = retry.compute_delay(2)
     assert delay == 0.2  # noqa: PLR2004
+
+
+async def test_queue_middleware_skips_cancelled_queued_job() -> None:
+    raw_queue: asyncio.Queue[Item] = asyncio.Queue()
+    queue = GateQueue(raw_queue)
+    app = create_app()
+    app.add_middleware(QueueMiddleware(queue, workers=1))
+    executed: list[str] = []
+
+    @app.task
+    async def run_job(label: str) -> str:
+        executed.append(label)
+        return label
+
+    async with app:
+        cancelled_job = await run_job.push("cancelled")
+        while raw_queue.empty():
+            await asyncio.sleep(0)
+        await cancelled_job.cancel()
+        ok_job = await run_job.push("ok")
+        queue.release()
+        await asyncio.wait_for(ok_job.wait(), timeout=1.0)
+
+    assert executed == ["ok"]
+    assert ok_job.result() == "ok"
+
+
+@pytest.mark.parametrize("should_fail", [False, True])
+async def test_queue_middleware_cancel_running_job(*, should_fail: bool) -> None:
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    app = create_app()
+    app.add_middleware(QueueMiddleware(workers=1))
+
+    @app.task
+    async def slow_job(*, fail: bool) -> str:
+        started.set()
+        await finish.wait()
+        if fail:
+            msg = "boom"
+            raise ValueError(msg)
+        return "done"
+
+    @app.task
+    async def follow_up() -> str:
+        return "ok"
+
+    async with app:
+        job = await slow_job.push(fail=should_fail)
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await job.cancel()
+        finish.set()
+        next_job = await follow_up.push()
+        await asyncio.wait_for(next_job.wait(), timeout=1.0)
+
+    assert next_job.result() == "ok"
